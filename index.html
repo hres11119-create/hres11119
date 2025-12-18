@@ -1,0 +1,563 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Snake.io 模擬版</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #0f172a;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            touch-action: none;
+        }
+        #game-container {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+        }
+        canvas {
+            display: block;
+        }
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            color: white;
+        }
+        .hud {
+            position: absolute;
+            padding: 20px;
+            pointer-events: auto;
+        }
+        #leaderboard {
+            top: 10px;
+            right: 10px;
+            background: rgba(0, 0, 0, 0.5);
+            border-radius: 8px;
+            min-width: 150px;
+        }
+        #stats {
+            bottom: 10px;
+            left: 10px;
+            background: rgba(0, 0, 0, 0.5);
+            border-radius: 8px;
+        }
+        #minimap {
+            bottom: 10px;
+            right: 10px;
+            width: 150px;
+            height: 150px;
+            background: rgba(255, 255, 255, 0.1);
+            border: 2px solid rgba(255, 255, 255, 0.3);
+            border-radius: 50%;
+            overflow: hidden;
+        }
+        #death-screen {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: rgba(15, 23, 42, 0.9);
+            padding: 40px;
+            border-radius: 20px;
+            text-align: center;
+            display: none;
+            border: 2px solid #3b82f6;
+            pointer-events: auto;
+        }
+        .btn {
+            background: #3b82f6;
+            padding: 10px 25px;
+            border-radius: 99px;
+            cursor: pointer;
+            margin-top: 20px;
+            display: inline-block;
+            transition: transform 0.2s;
+        }
+        .btn:hover {
+            transform: scale(1.1);
+        }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <canvas id="gameCanvas"></canvas>
+    
+    <div id="ui-layer">
+        <div id="leaderboard" class="hud">
+            <h3 class="font-bold border-b border-gray-500 mb-2">排行榜</h3>
+            <div id="leaderboard-list"></div>
+        </div>
+
+        <div id="stats" class="hud">
+            <div>長度: <span id="score-val">0</span></div>
+            <div class="text-xs text-gray-300">按住滑鼠或螢幕可加速</div>
+        </div>
+
+        <div id="minimap" class="hud">
+            <canvas id="minimapCanvas"></canvas>
+        </div>
+
+        <div id="death-screen">
+            <h1 class="text-4xl font-bold mb-4 text-red-500">你死了！</h1>
+            <p class="text-xl">最終長度: <span id="final-score">0</span></p>
+            <div class="btn" onclick="resetGame()">重新開始</div>
+        </div>
+    </div>
+</div>
+
+<script>
+/**
+ * 配置與全域變數
+ */
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const mCanvas = document.getElementById('minimapCanvas');
+const mCtx = mCanvas.getContext('2d');
+
+// 地圖大小
+const WORLD_SIZE = 4000;
+const INITIAL_SNAKE_LENGTH = 10;
+const MAX_AI_SNAKES = 15;
+
+let camera = { x: 0, y: 0 };
+let player = null;
+let snakes = [];
+let foods = [];
+let particles = [];
+let isGameOver = false;
+
+// 滑鼠/觸控位置
+let mouse = { x: 0, y: 0 };
+let isBoosting = false;
+
+/**
+ * 初始化遊戲
+ */
+function init() {
+    resize();
+    resetGame();
+    animate();
+}
+
+function resetGame() {
+    snakes = [];
+    foods = [];
+    particles = [];
+    isGameOver = false;
+    document.getElementById('death-screen').style.display = 'none';
+
+    // 創建玩家
+    player = new Snake("你", "hsl(200, 100%, 60%)", true);
+    snakes.push(player);
+
+    // 創建 AI
+    const names = ["小黑", "閃電", "大龍", "Hunter", "Noodle", "Slither Master", "王者", "毒蛇", "掠食者", "影子"];
+    for(let i = 0; i < MAX_AI_SNAKES; i++) {
+        const name = names[i % names.length] + (Math.floor(i/names.length) || '');
+        const color = `hsl(${Math.random() * 360}, 70%, 50%)`;
+        snakes.push(new Snake(name, color, false));
+    }
+
+    // 初始食物
+    for(let i = 0; i < 300; i++) {
+        spawnFood();
+    }
+}
+
+/**
+ * 類別定義
+ */
+class Snake {
+    constructor(name, color, isPlayer) {
+        this.name = name;
+        this.color = color;
+        this.isPlayer = isPlayer;
+        this.reset();
+    }
+
+    reset() {
+        this.x = Math.random() * WORLD_SIZE;
+        this.y = Math.random() * WORLD_SIZE;
+        this.angle = Math.random() * Math.PI * 2;
+        this.speed = 4;
+        this.radius = 15;
+        this.segments = [];
+        this.length = INITIAL_SNAKE_LENGTH;
+        this.isDead = false;
+        this.boosting = false;
+        this.boostCooldown = 0;
+
+        // 初始化身體段
+        for(let i = 0; i < this.length; i++) {
+            this.segments.push({x: this.x, y: this.y});
+        }
+    }
+
+    update() {
+        if (this.isDead) return;
+
+        // 方向控制
+        if (this.isPlayer) {
+            const dx = (mouse.x - canvas.width/2);
+            const dy = (mouse.y - canvas.height/2);
+            const targetAngle = Math.atan2(dy, dx);
+            
+            // 平滑轉向
+            let angleDiff = targetAngle - this.angle;
+            while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
+            while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
+            this.angle += angleDiff * 0.15;
+
+            this.boosting = isBoosting && this.length > 5;
+        } else {
+            // AI 邏輯：避牆、吃食物、隨機游走
+            this.updateAI();
+        }
+
+        const currentSpeed = this.boosting ? this.speed * 1.8 : this.speed;
+        if (this.boosting) {
+            this.length -= 0.05; // 加速會消耗長度
+            if (this.length < 5) this.boosting = false;
+            
+            // 加速時產生微小粒子
+            if (Math.random() > 0.5) {
+                particles.push(new Particle(this.x, this.y, this.color));
+            }
+        }
+
+        // 更新頭部座標
+        this.x += Math.cos(this.angle) * currentSpeed;
+        this.y += Math.sin(this.angle) * currentSpeed;
+
+        // 邊界限制
+        if (this.x < 0 || this.x > WORLD_SIZE || this.y < 0 || this.y > WORLD_SIZE) {
+            this.die();
+            return;
+        }
+
+        // 更新身體段
+        this.segments.unshift({x: this.x, y: this.y});
+        if (this.segments.length > this.length * 4) {
+            this.segments.pop();
+        }
+
+        // 碰撞檢測
+        this.checkCollisions();
+    }
+
+    updateAI() {
+        // 簡單 AI：每隔一段時間隨機變換角度
+        if (Math.random() < 0.02) {
+            this.targetAngle = Math.random() * Math.PI * 2;
+        }
+        
+        // 靠近邊界時轉向
+        const margin = 200;
+        if (this.x < margin) this.targetAngle = 0;
+        else if (this.x > WORLD_SIZE - margin) this.targetAngle = Math.PI;
+        else if (this.y < margin) this.targetAngle = Math.PI/2;
+        else if (this.y > WORLD_SIZE - margin) this.targetAngle = -Math.PI/2;
+
+        if (this.targetAngle !== undefined) {
+            let angleDiff = this.targetAngle - this.angle;
+            while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
+            while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
+            this.angle += angleDiff * 0.1;
+        }
+    }
+
+    checkCollisions() {
+        // 吃食物
+        for (let i = foods.length - 1; i >= 0; i--) {
+            const f = foods[i];
+            const dist = Math.hypot(this.x - f.x, this.y - f.y);
+            if (dist < this.radius + f.size) {
+                this.length += f.val;
+                foods.splice(i, 1);
+                spawnFood();
+            }
+        }
+
+        // 撞到其他蛇
+        snakes.forEach(other => {
+            if (other === this || other.isDead) return;
+            
+            // 檢查是否撞到對方的身體
+            // 為了效能，每 4 個點檢查一次
+            for (let i = 0; i < other.segments.length; i += 4) {
+                const seg = other.segments[i];
+                const dist = Math.hypot(this.x - seg.x, this.y - seg.y);
+                if (dist < this.radius + other.radius * 0.8) {
+                    this.die();
+                    return;
+                }
+            }
+        });
+    }
+
+    die() {
+        if (this.isDead) return;
+        this.isDead = true;
+
+        // 蛇死後變成食物
+        for (let i = 0; i < this.segments.length; i += 10) {
+            const seg = this.segments[i];
+            foods.push({
+                x: seg.x + (Math.random()-0.5)*20,
+                y: seg.y + (Math.random()-0.5)*20,
+                size: 6 + Math.random() * 4,
+                color: this.color,
+                val: 1.5,
+                isGlow: true
+            });
+        }
+
+        if (this.isPlayer) {
+            isGameOver = true;
+            document.getElementById('final-score').innerText = Math.floor(this.length);
+            document.getElementById('death-screen').style.display = 'block';
+        } else {
+            // AI 死掉後過一段時間重生
+            setTimeout(() => {
+                if (!isGameOver) {
+                    this.reset();
+                    snakes.push(this); // 如果之前移除了
+                }
+            }, 3000);
+        }
+    }
+
+    draw(ctx) {
+        if (this.isDead) return;
+
+        ctx.save();
+        
+        // 繪製身體
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.strokeStyle = this.color;
+        ctx.lineWidth = this.radius * 2;
+
+        ctx.beginPath();
+        ctx.moveTo(this.segments[0].x, this.segments[0].y);
+        for(let i = 1; i < this.segments.length; i++) {
+            ctx.lineTo(this.segments[i].x, this.segments[i].y);
+        }
+        ctx.stroke();
+
+        // 繪製頭部裝飾 (眼睛)
+        ctx.translate(this.x, this.y);
+        ctx.rotate(this.angle);
+        
+        ctx.fillStyle = "white";
+        ctx.beginPath();
+        ctx.arc(this.radius * 0.5, this.radius * 0.4, 4, 0, Math.PI * 2);
+        ctx.arc(this.radius * 0.5, -this.radius * 0.4, 4, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = "black";
+        ctx.beginPath();
+        ctx.arc(this.radius * 0.6, this.radius * 0.4, 2, 0, Math.PI * 2);
+        ctx.arc(this.radius * 0.6, -this.radius * 0.4, 2, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.restore();
+
+        // 名字
+        ctx.fillStyle = "white";
+        ctx.font = "12px sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(this.name, this.x, this.y - this.radius - 10);
+    }
+}
+
+class Particle {
+    constructor(x, y, color) {
+        this.x = x;
+        this.y = y;
+        this.color = color;
+        this.life = 1.0;
+        this.vx = (Math.random()-0.5) * 2;
+        this.vy = (Math.random()-0.5) * 2;
+    }
+    update() {
+        this.x += this.vx;
+        this.y += this.vy;
+        this.life -= 0.02;
+    }
+    draw(ctx) {
+        ctx.globalAlpha = this.life;
+        ctx.fillStyle = this.color;
+        ctx.beginPath();
+        ctx.arc(this.x, this.y, 2, 0, Math.PI*2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+    }
+}
+
+/**
+ * 輔助函式
+ */
+function spawnFood() {
+    foods.push({
+        x: Math.random() * WORLD_SIZE,
+        y: Math.random() * WORLD_SIZE,
+        size: 3 + Math.random() * 3,
+        color: `hsl(${Math.random() * 360}, 80%, 60%)`,
+        val: 0.2,
+        isGlow: false
+    });
+}
+
+function resize() {
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+    mCanvas.width = 150;
+    mCanvas.height = 150;
+}
+
+/**
+ * 遊戲主迴圈
+ */
+function animate() {
+    // 1. 更新數據
+    snakes.forEach(s => s.update());
+    snakes = snakes.filter(s => !s.isDead || s.isPlayer);
+    
+    particles.forEach((p, i) => {
+        p.update();
+        if(p.life <= 0) particles.splice(i, 1);
+    });
+
+    // 相機跟隨玩家
+    camera.x = player.x - canvas.width / 2;
+    camera.y = player.y - canvas.height / 2;
+
+    // 2. 繪製背景
+    ctx.fillStyle = "#0f172a";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // 繪製網格線
+    ctx.save();
+    ctx.translate(-camera.x, -camera.y);
+    
+    ctx.strokeStyle = "rgba(255,255,255,0.05)";
+    ctx.lineWidth = 1;
+    for(let x = 0; x <= WORLD_SIZE; x += 100) {
+        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, WORLD_SIZE); ctx.stroke();
+    }
+    for(let y = 0; y <= WORLD_SIZE; y += 100) {
+        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(WORLD_SIZE, y); ctx.stroke();
+    }
+
+    // 繪製地圖邊界
+    ctx.strokeStyle = "#3b82f6";
+    ctx.lineWidth = 5;
+    ctx.strokeRect(0, 0, WORLD_SIZE, WORLD_SIZE);
+
+    // 繪製食物
+    foods.forEach(f => {
+        // 只繪製視窗內的食物以優化效能
+        if (f.x > camera.x - 50 && f.x < camera.x + canvas.width + 50 &&
+            f.y > camera.y - 50 && f.y < camera.y + canvas.height + 50) {
+            
+            if (f.isGlow) {
+                ctx.shadowBlur = 10;
+                ctx.shadowColor = f.color;
+            }
+            ctx.fillStyle = f.color;
+            ctx.beginPath();
+            ctx.arc(f.x, f.y, f.size, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.shadowBlur = 0;
+        }
+    });
+
+    // 繪製粒子
+    particles.forEach(p => p.draw(ctx));
+
+    // 繪製蛇
+    snakes.slice().sort((a,b) => a.length - b.length).forEach(s => s.draw(ctx));
+
+    ctx.restore();
+
+    // 3. UI 更新
+    updateUI();
+
+    requestAnimationFrame(animate);
+}
+
+function updateUI() {
+    // 排行榜
+    const sorted = [...snakes].sort((a, b) => b.length - a.length).slice(0, 5);
+    const listHtml = sorted.map((s, i) => `
+        <div class="flex justify-between text-sm ${s.isPlayer ? 'text-yellow-400 font-bold' : ''}">
+            <span>${i+1}. ${s.name}</span>
+            <span>${Math.floor(s.length * 10)}</span>
+        </div>
+    `).join('');
+    document.getElementById('leaderboard-list').innerHTML = listHtml;
+    document.getElementById('score-val').innerText = Math.floor(player.length * 10);
+
+    // 小地圖
+    mCtx.clearRect(0, 0, mCanvas.width, mCanvas.height);
+    const scale = mCanvas.width / WORLD_SIZE;
+    
+    // 繪製食物點點（簡化）
+    mCtx.fillStyle = "rgba(255,255,255,0.2)";
+    foods.slice(0, 50).forEach(f => {
+        mCtx.fillRect(f.x * scale, f.y * scale, 1, 1);
+    });
+
+    // 繪製所有蛇
+    snakes.forEach(s => {
+        mCtx.fillStyle = s.isPlayer ? "white" : s.color;
+        const size = s.isPlayer ? 4 : 2;
+        mCtx.beginPath();
+        mCtx.arc(s.x * scale, s.y * scale, size, 0, Math.PI*2);
+        mCtx.fill();
+    });
+}
+
+/**
+ * 事件監聽
+ */
+window.addEventListener('mousemove', e => {
+    mouse.x = e.clientX;
+    mouse.y = e.clientY;
+});
+
+window.addEventListener('mousedown', () => isBoosting = true);
+window.addEventListener('mouseup', () => isBoosting = false);
+
+// 觸控支援
+window.addEventListener('touchstart', e => {
+    isBoosting = true;
+    mouse.x = e.touches[0].clientX;
+    mouse.y = e.touches[0].clientY;
+}, {passive: false});
+
+window.addEventListener('touchmove', e => {
+    mouse.x = e.touches[0].clientX;
+    mouse.y = e.touches[0].clientY;
+    e.preventDefault();
+}, {passive: false});
+
+window.addEventListener('touchend', () => isBoosting = false);
+
+window.addEventListener('resize', resize);
+
+// 啟動
+init();
+
+</script>
+</body>
+</html>
